@@ -41,29 +41,75 @@
 <script>
 (async function(){
   const workerUrl='https://risicomatrix-publisher.koen-f98.workers.dev/';
-  async function loadFromWorker(){
-    const res=await fetch(workerUrl+'?t='+Date.now(),{cache:'no-store'});
-    if(!res.ok) throw new Error('Worker GET niet beschikbaar');
-    const data=await res.json();
-    if(!data || !data.config) throw new Error('Geen configuratie ontvangen');
-    window.PUBLISHED_RISK_CONFIG=data.config;
+  const key='Risicomatrix_bouwen:config:v1';
+  const notice=document.createElement('p');
+  notice.setAttribute('role','status');
+  notice.style.cssText='padding:12px;background:#fff2ce;color:#392900';
+  document.querySelector('.hero').after(notice);
+  notice.textContent='Risicomatrix laden…';
+  function valid(c){
+    return Array.isArray(c?.values) && c.values.length>0 && c.effectDescriptions &&
+      Array.isArray(c.chanceDescriptions) && c.chanceDescriptions.length>=c.chanceCount &&
+      c.effectCount>0 && c.chanceCount>0 && Array.isArray(c.riskMatrix) &&
+      c.riskMatrix.length>=c.effectCount && c.riskMatrix.every(row=>
+        Array.isArray(row) && row.length>=c.chanceCount &&
+        row.every(id=>['very-low','low','medium','high','very-high'].includes(id)));
   }
-  function loadFallback(){
+  function script(src){
     return new Promise((resolve,reject)=>{
-      const s=document.createElement('script');
-      s.src='https://raw.githubusercontent.com/DeBruggeniers/Risicomatrix_bouwen/main/config.js?t='+Date.now();
-      s.onload=resolve;
-      s.onerror=reject;
-      document.body.appendChild(s);
+      const tag=document.createElement('script');
+      tag.onload=resolve;
+      tag.onerror=reject;
+      tag.src=src;
+      document.body.appendChild(tag);
     });
   }
+  let matrix, source='', fromBrowser=false;
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),4000);
   try{
-    try{await loadFromWorker()}catch(e){await loadFallback()}
-    const appScript=document.createElement('script');
-    appScript.src='app.js?v=20261007-9';
-    document.body.appendChild(appScript);
-  }catch(e){
-    document.body.innerHTML='<p style="padding:20px">De risicomatrix kon niet worden geladen. Vernieuw de pagina over enkele seconden.</p>';
+    const res=await fetch(workerUrl+'?t='+Date.now(),{cache:'no-store',signal:controller.signal});
+    if(!res.ok) throw Error('HTTP '+res.status);
+    const data=await res.json();
+    if(!valid(data.config)) throw Error('Ongeldige matrix');
+    matrix=data.config;
+  }catch(error){
+    console.warn('Cloudflare',error);
+  }finally{clearTimeout(timer)}
+  if(!matrix){
+    try{
+      await script('./config.js');
+      if(valid(window.PUBLISHED_RISK_CONFIG)){
+        matrix=window.PUBLISHED_RISK_CONFIG;
+        source='de reservekopie op deze website';
+      }
+    }catch(error){console.warn('Reservekopie',error)}
+  }
+  if(!matrix){
+    try{
+      const saved=JSON.parse(localStorage.getItem(key));
+      if(valid(saved?.matrix)){
+        matrix=saved.matrix;
+        fromBrowser=true;
+        source='de browserkopie van '+new Date(saved.date).toLocaleString('nl-NL');
+      }
+    }catch(error){console.warn('Browserkopie',error)}
+  }
+  if(!matrix){
+    notice.textContent='Geen geldige risicomatrix beschikbaar. Controleer je verbinding en vernieuw de pagina.';
+    return;
+  }
+  window.PUBLISHED_RISK_CONFIG=matrix;
+  if(!fromBrowser){
+    try{localStorage.setItem(key,JSON.stringify({matrix,date:Date.now()}))}catch{}
+  }
+  try{
+    await script('./app.js?v=20261007-9');
+    if(source) notice.textContent='Je gebruikt '+source+'. Controleer vóór gebruik of deze versie nog actueel is.';
+    else notice.remove();
+  }catch(error){
+    notice.textContent='De beoordelingsmodule kon niet starten. Vernieuw de pagina.';
+    console.error(error);
   }
 })();
 </script>
